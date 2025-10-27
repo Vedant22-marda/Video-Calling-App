@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WebRTC Local Loopback + Measurement + Stats Overlay</title>
+<style>
+  #container {
+    position: relative;
+    display: inline-block;
+  }
+  video {
+    width: 45%;
+    margin: 10px;
+    background: black;
+  }
+  #remoteVideo {
+    position: relative;
+  }
+  #overlayCanvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: auto;
+  }
+  button {
+    margin: 5px;
+  }
+</style>
+</head>
+<body>
+
+<h2>WebRTC Local Loopback + Measurement + Live Stats</h2>
+
+<div id="container">
+  <video id="remoteVideo" autoplay playsinline></video>
+  <canvas id="overlayCanvas"></canvas>
+</div>
+<video id="localVideo" autoplay muted playsinline></video>
+<br />
+<button id="startCall">Start Local Call</button>
+
+<script>
+(async () => {
+  const localVideo = document.getElementById('localVideo');
+  const remoteVideo = document.getElementById('remoteVideo');
+  const startBtn = document.getElementById('startCall');
+  const overlayCanvas = document.getElementById('overlayCanvas');
+  const ctx = overlayCanvas.getContext('2d');
+
+  let points = [];
+  let pc1, pc2;
+  let lastBytes = 0, lastTimestamp = 0, lastFrames = 0;
+
+  startBtn.onclick = async () => {
+    startBtn.disabled = true;
+
+    const localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    localVideo.srcObject = localStream;
+
+    // Create two peer connections (loopback)
+    pc1 = new RTCPeerConnection();
+    pc2 = new RTCPeerConnection();
+
+    pc2.ontrack = (event) => {
+      remoteVideo.srcObject = event.streams[0];
+    };
+
+    // Connect ICE candidates both ways
+    pc1.onicecandidate = e => e.candidate && pc2.addIceCandidate(e.candidate);
+    pc2.onicecandidate = e => e.candidate && pc1.addIceCandidate(e.candidate);
+
+    // Add local tracks
+    localStream.getTracks().forEach(track => pc1.addTrack(track, localStream));
+
+    // Create offer/answer
+    const offer = await pc1.createOffer();
+    await pc1.setLocalDescription(offer);
+    await pc2.setRemoteDescription(offer);
+
+    const answer = await pc2.createAnswer();
+    await pc2.setLocalDescription(answer);
+    await pc1.setRemoteDescription(answer);
+
+    startStatsLoop();
+  };
+
+  // Adjust canvas to video size
+  function resizeCanvas() {
+    overlayCanvas.width = remoteVideo.videoWidth;
+    overlayCanvas.height = remoteVideo.videoHeight;
+  }
+  remoteVideo.addEventListener('loadedmetadata', resizeCanvas);
+  remoteVideo.addEventListener('resize', resizeCanvas);
+
+  // Handle measurement clicks
+  overlayCanvas.addEventListener('click', (e) => {
+    const rect = overlayCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    points.push({ x, y });
+    if (points.length === 2) {
+      drawMeasurement(points[0], points[1]);
+      points = [];
+    }
+  });
+
+  function drawMeasurement(p1, p2) {
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.strokeStyle = 'red';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    ctx.fillStyle = 'yellow';
+    ctx.font = '16px Arial';
+    ctx.fillText(`${dist.toFixed(0)} px`, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+  }
+
+  // Gather and display WebRTC stats (bitrate, fps)
+  async function startStatsLoop() {
+    const fpsSamples = [];
+    setInterval(async () => {
+      if (!pc1) return;
+
+      const stats = await pc1.getStats();
+      let bitrate = 0, fps = 0;
+
+      stats.forEach(report => {
+        if (report.type === 'outbound-rtp' && report.kind === 'video') {
+          if (lastTimestamp) {
+            const timeDiff = (report.timestamp - lastTimestamp) / 1000;
+            const byteDiff = report.bytesSent - lastBytes;
+            bitrate = (8 * byteDiff / timeDiff / 1000).toFixed(1); // kbps
+          }
+          lastBytes = report.bytesSent;
+          lastTimestamp = report.timestamp;
+        }
+
+        if (report.type === 'track' && report.kind === 'video') {
+          if (lastFrames) {
+            const frameDiff = report.framesSent - lastFrames;
+            fps = frameDiff;
+          }
+          lastFrames = report.framesSent;
+        }
+      });
+
+      // Draw overlay
+      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(5, 5, 180, 45);
+      ctx.fillStyle = 'lime';
+      ctx.font = '14px monospace';
+      ctx.fillText(`Bitrate: ${bitrate} kbps`, 10, 25);
+      ctx.fillText(`FPS: ${fps}`, 10, 45);
+    }, 1000);
+  }
+})();
+</script>
+
+</body>
+</html>
